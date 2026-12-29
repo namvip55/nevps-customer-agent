@@ -1,0 +1,7 @@
+name = "nevps-customer-agent-mcp"
+main = "src/worker.ts"
+compatibility_date = "2026-12-25"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+NEVPS_API_BASE_URL = "https://nevps.cloud"
