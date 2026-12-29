@@ -22,7 +22,9 @@ Deploy, rollback, restart and stop remain confirmation-gated. The server never a
 
 ## Current MVP boundary
 
-The deployed control plane stores the artifact, validates ownership and scopes, creates a confirmation-gated job, and returns job status and logs. `confirm_deploy` currently places the job in `queued` with `template-executor-pending`. A separate NeVPS runner still needs to claim queued jobs and execute the allowlisted template steps over the VPS connection before this becomes a fully automatic deploy.
+The control plane stores the artifact, validates ownership and scopes, creates a confirmation-gated job, and returns job status and logs. `confirm_deploy` queues the job for the standalone Linux SSH template executor in [`runner/`](runner/README.md).
+
+The runner polls queued jobs, streams artifacts from R2, validates ZIP safety (Zip Slip check), uploads via SFTP, performs atomic release symlink flips, runs health checks, auto-rolls back on post-switch failure, and masks secrets in logs. See [`runner/README.md`](runner/README.md) to run it with Docker Compose.
 
 ## Client examples
 
