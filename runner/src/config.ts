@@ -13,6 +13,7 @@ const envSchema = z.object({
   CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
   SSH_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(3000).max(60000).default(20000),
   CMD_TIMEOUT_MS: z.coerce.number().int().min(5000).max(600000).default(120000),
+  SSH_HOST_KEY_POLICY: z.enum(["tofu", "strict"]).default("tofu"),
 });
 
 export type RunnerConfig = z.infer<typeof envSchema>;
@@ -28,6 +29,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     CONCURRENCY: env.CONCURRENCY,
     SSH_CONNECT_TIMEOUT_MS: env.SSH_CONNECT_TIMEOUT_MS,
     CMD_TIMEOUT_MS: env.CMD_TIMEOUT_MS,
+    SSH_HOST_KEY_POLICY: env.SSH_HOST_KEY_POLICY?.trim() || "tofu",
   };
   return envSchema.parse(raw);
 }

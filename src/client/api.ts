@@ -30,13 +30,10 @@ export class NeVpsApi {
   rollback(jobId: string) { return this.request(`/api/customer-agent/deployments/${encodeURIComponent(jobId)}/rollback`, { method: "POST" }); }
 }
 
-const SAFE_NONCE_KEYS = new Set(["confirmation_token"]);
-
 export function safeJson(value: unknown) {
   return JSON.stringify(value, (key, v) => {
     if (
       typeof v === "string" &&
-      !SAFE_NONCE_KEYS.has(key) &&
       /(token|password|secret|authorization|private.?key|api.?key)/i.test(key)
     ) {
       return "[redacted]";

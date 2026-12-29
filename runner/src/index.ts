@@ -66,6 +66,7 @@ async function main() {
       heartbeatIntervalMs: config.HEARTBEAT_INTERVAL_MS,
       sshConnectTimeoutMs: config.SSH_CONNECT_TIMEOUT_MS,
       cmdTimeoutMs: config.CMD_TIMEOUT_MS,
+      hostKeyPolicy: config.SSH_HOST_KEY_POLICY,
     })
       .then(({ status }) => {
         console.log(`[runner] Finished job=${claimed.id} action=${claimed.action} status=${status}`);

@@ -96,11 +96,23 @@ export function hasUnsafeZipEntries(entries: string[]): string | null {
   for (const raw of entries) {
     const entry = raw.replace(/\r$/, "");
     if (!entry) continue;
+    if (entry.includes("\0")) return entry;
     if (entry.startsWith("/") || entry.startsWith("\\")) return entry;
     if (/^[A-Za-z]:/.test(entry)) return entry;
     const normalized = entry.replace(/\\/g, "/");
     const segments = normalized.split("/");
     if (segments.some((seg) => seg === "..")) return entry;
+  }
+  return null;
+}
+
+export function hasUnsafeZipModes(zipInfoOutput: string): string | null {
+  for (const raw of zipInfoOutput.split("\n")) {
+    const line = raw.replace(/\r$/, "").trim();
+    if (!line) continue;
+    if (/^[lbcps][rwxstST-]{9}\s/.test(line)) {
+      return line.slice(0, 120);
+    }
   }
   return null;
 }
@@ -152,21 +164,50 @@ async function validateZipArchive(
   log: LogFn
 ): Promise<"unzip" | "python3"> {
   const hasUnzip = await ssh.exec("command -v unzip >/dev/null 2>&1");
-  let listCmd: string;
   let extractor: "unzip" | "python3";
   if (hasUnzip.code === 0) {
-    listCmd = `unzip -Z1 ${shellQuote(remoteZipPath)}`;
     extractor = "unzip";
-  } else {
-    const hasPy = await ssh.exec("command -v python3 >/dev/null 2>&1");
-    if (hasPy.code !== 0) {
-      throw new Error("VPS thiếu cả unzip và python3 để kiểm tra/giải nén file ZIP.");
+    const listing = await execChecked(
+      ssh,
+      `unzip -Z1 ${shellQuote(remoteZipPath)}`,
+      "Inspect ZIP entries"
+    );
+    const entries = listing.stdout.split("\n").filter((line) => line.length > 0);
+    if (entries.length === 0) {
+      throw new Error("File ZIP rỗng, không có nội dung để deploy.");
     }
-    listCmd = `python3 -c 'import sys, zipfile; print("\\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' ${shellQuote(remoteZipPath)}`;
-    extractor = "python3";
+    const unsafe = hasUnsafeZipEntries(entries);
+    if (unsafe) {
+      throw new Error(`Phát hiện đường dẫn nguy hiểm trong ZIP (Zip Slip): ${unsafe.slice(0, 120)}`);
+    }
+    const modes = await execChecked(
+      ssh,
+      `unzip -Z ${shellQuote(remoteZipPath)}`,
+      "Inspect ZIP entry modes"
+    );
+    const unsafeMode = hasUnsafeZipModes(modes.stdout);
+    if (unsafeMode) {
+      throw new Error(`Phát hiện symlink/file đặc biệt nguy hiểm trong ZIP: ${unsafeMode}`);
+    }
+    log("info", `ZIP safety check passed (${entries.length} entries, extractor=unzip).`);
+    return extractor;
   }
 
-  const listing = await execChecked(ssh, listCmd, "Inspect ZIP entries");
+  const hasPy = await ssh.exec("command -v python3 >/dev/null 2>&1");
+  if (hasPy.code !== 0) {
+    throw new Error("VPS thiếu cả unzip và python3 để kiểm tra/giải nén file ZIP.");
+  }
+  extractor = "python3";
+  const pyCheck =
+    "import stat, sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); bad=[i.filename for i in z.infolist() if stat.S_IFMT(i.external_attr>>16) in (stat.S_IFLNK,stat.S_IFIFO,stat.S_IFCHR,stat.S_IFBLK,stat.S_IFSOCK)]; print('SYMLINK:'+bad[0]) if bad else print('\\n'.join(i.filename for i in z.infolist()))";
+  const listing = await execChecked(
+    ssh,
+    `python3 -c ${shellQuote(pyCheck)} ${shellQuote(remoteZipPath)}`,
+    "Inspect ZIP entries (python3)"
+  );
+  if (listing.stdout.startsWith("SYMLINK:")) {
+    throw new Error(`Phát hiện symlink/file đặc biệt nguy hiểm trong ZIP: ${listing.stdout.slice(8, 120)}`);
+  }
   const entries = listing.stdout.split("\n").filter((line) => line.length > 0);
   if (entries.length === 0) {
     throw new Error("File ZIP rỗng, không có nội dung để deploy.");
@@ -175,29 +216,47 @@ async function validateZipArchive(
   if (unsafe) {
     throw new Error(`Phát hiện đường dẫn nguy hiểm trong ZIP (Zip Slip): ${unsafe.slice(0, 120)}`);
   }
-  log("info", `ZIP safety check passed (${entries.length} entries, extractor=${extractor}).`);
+  log("info", `ZIP safety check passed (${entries.length} entries, extractor=python3).`);
   return extractor;
 }
 
-async function extractZip(
+async function extractZipSandboxed(
   ssh: SshTransport,
   extractor: "unzip" | "python3",
   remoteZipPath: string,
-  targetDir: string
+  extractDir: string,
+  releaseDir: string,
+  log: LogFn
 ): Promise<void> {
+  await execChecked(ssh, `rm -rf ${shellQuote(extractDir)} && mkdir -p ${shellQuote(extractDir)}`, "Prepare sandbox extract directory");
   if (extractor === "unzip") {
     await execChecked(
       ssh,
-      `unzip -oq ${shellQuote(remoteZipPath)} -d ${shellQuote(targetDir)}`,
+      `unzip -oq ${shellQuote(remoteZipPath)} -d ${shellQuote(extractDir)}`,
       "Extract ZIP archive"
     );
   } else {
     await execChecked(
       ssh,
-      `python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' ${shellQuote(remoteZipPath)} ${shellQuote(targetDir)}`,
+      `python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' ${shellQuote(remoteZipPath)} ${shellQuote(extractDir)}`,
       "Extract ZIP archive (python3)"
     );
   }
+
+  const symlinkScan = await execChecked(
+    ssh,
+    `find ${shellQuote(extractDir)} \\( -type l -o \\( -not -type f -not -type d \\) \\) -print | head -n 5`,
+    "Scan extracted ZIP for symlinks"
+  );
+  if (symlinkScan.stdout.trim().length > 0) {
+    throw new Error(`Phát hiện symlink hoặc file đặc biệt sau khi giải nén ZIP: ${symlinkScan.stdout.trim().slice(0, 120)}`);
+  }
+  log("info", "Post-extraction symlink scan passed.");
+  await execChecked(
+    ssh,
+    `rm -rf ${shellQuote(releaseDir)} && mv ${shellQuote(extractDir)} ${shellQuote(releaseDir)}`,
+    "Promote validated release directory"
+  );
 }
 
 async function pruneOldReleases(
@@ -285,9 +344,10 @@ export async function executeTemplateDeploy(params: {
     log("info", `Artifact uploaded (sha256=${sha256.slice(0, 16)}...).`);
 
     checkCancelled();
+    const extractDir = `${stagingDir}/extracted`;
     if (slug === "game-zip-linux") {
       const extractor = await validateZipArchive(ssh, remoteArtifactPath, log);
-      await extractZip(ssh, extractor, remoteArtifactPath, releaseDir);
+      await extractZipSandboxed(ssh, extractor, remoteArtifactPath, extractDir, releaseDir, log);
       await execChecked(
         ssh,
         `chmod -R u+rwX,go+rX ${shellQuote(releaseDir)} && (test -f ${shellQuote(`${releaseDir}/entrypoint`)} && chmod +x ${shellQuote(`${releaseDir}/entrypoint`)} || true) && (test -f ${shellQuote(`${releaseDir}/start.sh`)} && chmod +x ${shellQuote(`${releaseDir}/start.sh`)} || true)`,
@@ -296,7 +356,7 @@ export async function executeTemplateDeploy(params: {
     } else {
       if (isZipFile(safeFileName)) {
         const extractor = await validateZipArchive(ssh, remoteArtifactPath, log);
-        await extractZip(ssh, extractor, remoteArtifactPath, releaseDir);
+        await extractZipSandboxed(ssh, extractor, remoteArtifactPath, extractDir, releaseDir, log);
         await execChecked(
           ssh,
           `chmod -R u+rwX,go+rX ${shellQuote(releaseDir)} && if [ ! -e ${shellQuote(`${releaseDir}/entrypoint`)} ] && [ -f ${shellQuote(`${releaseDir}/entrypoint.sh`)} ]; then ln -sfn entrypoint.sh ${shellQuote(`${releaseDir}/entrypoint`)}; fi && if [ -f ${shellQuote(`${releaseDir}/entrypoint`)} ]; then chmod +x ${shellQuote(`${releaseDir}/entrypoint`)}; fi`,

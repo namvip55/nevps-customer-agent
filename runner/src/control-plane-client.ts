@@ -37,6 +37,7 @@ export interface ClaimedJob {
     username: string;
     password: string;
     isNat: boolean;
+    expectedHostKeyFingerprint?: string | null;
   };
 }
 
@@ -59,6 +60,10 @@ export interface ControlPlaneClient {
   heartbeat(jobId: string): Promise<boolean>;
   appendLogs(jobId: string, entries: LogEntry[]): Promise<void>;
   completeJob(jobId: string, payload: CompleteJobPayload): Promise<boolean>;
+  pinHostKey(
+    jobId: string,
+    payload: { fingerprint: string; host: string; port: number }
+  ): Promise<{ matched: boolean; expectedFingerprint: string }>;
 }
 
 export class HttpControlPlaneClient implements ControlPlaneClient {
@@ -150,5 +155,19 @@ export class HttpControlPlaneClient implements ControlPlaneClient {
       }
     );
     return Boolean(data.updated);
+  }
+
+  async pinHostKey(
+    jobId: string,
+    payload: { fingerprint: string; host: string; port: number }
+  ): Promise<{ matched: boolean; expectedFingerprint: string }> {
+    const data = await this.postJson<{ matched: boolean; expectedFingerprint: string }>(
+      `/api/customer-agent/runner/jobs/${encodeURIComponent(jobId)}/host-key`,
+      payload
+    );
+    return {
+      matched: Boolean(data.matched),
+      expectedFingerprint: String(data.expectedFingerprint ?? ""),
+    };
   }
 }

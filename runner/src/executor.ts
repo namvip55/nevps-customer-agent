@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ClaimedJob, ControlPlaneClient, LogEntry } from "./control-plane-client.js";
 import { createRedactor } from "./redact.js";
-import { NodeSshTransport, type SshTransport } from "./ssh-transport.js";
+import { NodeSshTransport, type HostKeyPolicy, type SshTransport } from "./ssh-transport.js";
 import {
   DeployError,
   executeTemplateDeploy,
@@ -18,6 +18,7 @@ export interface RunJobOptions {
   heartbeatIntervalMs: number;
   sshConnectTimeoutMs: number;
   cmdTimeoutMs: number;
+  hostKeyPolicy?: HostKeyPolicy;
   createSsh?: (job: ClaimedJob) => SshTransport;
 }
 
@@ -81,11 +82,27 @@ export async function runClaimedJob(options: RunJobOptions): Promise<{
           password: job.ssh_target.password,
           connectTimeoutMs: sshConnectTimeoutMs,
           defaultCmdTimeoutMs: cmdTimeoutMs,
+          expectedHostKeyFingerprint: job.ssh_target.expectedHostKeyFingerprint ?? null,
+          hostKeyPolicy: options.hostKeyPolicy ?? "tofu",
         });
 
     enqueueLog("info", `Connecting via SSH to ${job.ssh_target.host}:${job.ssh_target.port} as ${job.ssh_target.username}.`);
     const { hostKeyFingerprint } = await ssh.connect();
-    enqueueLog("info", `SSH connected (hostKey=${hostKeyFingerprint || "recorded"}).`);
+    if (!job.ssh_target.expectedHostKeyFingerprint && hostKeyFingerprint) {
+      const pin = await client.pinHostKey(job.id, {
+        fingerprint: hostKeyFingerprint,
+        host: job.ssh_target.host,
+        port: job.ssh_target.port,
+      });
+      if (!pin.matched) {
+        throw new DeployError(
+          `SSH host key mismatch on pin! Expected ${pin.expectedFingerprint} but got ${hostKeyFingerprint}.`
+        );
+      }
+      enqueueLog("info", `SSH host key pinned (${hostKeyFingerprint}).`);
+    } else {
+      enqueueLog("info", `SSH host key verified (${hostKeyFingerprint || "pinned"}).`);
+    }
     await flushLogs();
 
     if (job.action === "rollback") {

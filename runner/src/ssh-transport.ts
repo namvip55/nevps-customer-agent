@@ -14,6 +14,8 @@ export interface SshTransport {
   close(): Promise<void>;
 }
 
+export type HostKeyPolicy = "tofu" | "strict";
+
 export interface NodeSshOptions {
   host: string;
   port: number;
@@ -21,6 +23,38 @@ export interface NodeSshOptions {
   password: string;
   connectTimeoutMs: number;
   defaultCmdTimeoutMs: number;
+  expectedHostKeyFingerprint?: string | null;
+  hostKeyPolicy?: HostKeyPolicy;
+}
+
+export function verifyHostKeyFingerprint(params: {
+  actualFingerprint: string;
+  expectedFingerprint?: string | null;
+  policy: HostKeyPolicy;
+}): { ok: true; pinned: boolean } | { ok: false; error: string } {
+  const actual = params.actualFingerprint.trim();
+  const expected = params.expectedFingerprint?.trim() || "";
+  if (!actual.startsWith("SHA256:")) {
+    return { ok: false, error: "Invalid SSH host key fingerprint format" };
+  }
+  if (!expected) {
+    if (params.policy === "strict") {
+      return {
+        ok: false,
+        error: `SSH host key is not pinned (strict policy). Observed ${actual}.`,
+      };
+    }
+    return { ok: true, pinned: false };
+  }
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return {
+      ok: false,
+      error: `SSH host key mismatch! Expected ${expected} but got ${actual}. Possible MITM or OS reinstall (reset pinned key in /customer-agent).`,
+    };
+  }
+  return { ok: true, pinned: true };
 }
 
 const MAX_CAPTURE_BYTES = 16 * 1024;
@@ -40,6 +74,7 @@ function appendCapped(chunks: Buffer[], total: { bytes: number }, chunk: Buffer)
 export class NodeSshTransport implements SshTransport {
   private readonly client = new Client();
   private hostKeyFingerprint = "";
+  private hostKeyError: string | null = null;
   private closed = false;
 
   constructor(private readonly options: NodeSshOptions) {}
@@ -50,6 +85,10 @@ export class NodeSshTransport implements SshTransport {
       const onError = (err: Error) => {
         if (!settled) {
           settled = true;
+          if (this.hostKeyError) {
+            reject(new Error(this.hostKeyError));
+            return;
+          }
           reject(err);
         }
       };
@@ -72,10 +111,19 @@ export class NodeSshTransport implements SshTransport {
         readyTimeout: this.options.connectTimeoutMs,
         keepaliveInterval: 15000,
         keepaliveCountMax: 4,
-        // Capture SHA-256 host key fingerprint for audit logs on ephemeral NAT customer VPS
         hostVerifier: (key: Buffer) => {
           const digest = crypto.createHash("sha256").update(key).digest("base64").replace(/=+$/, "");
-          this.hostKeyFingerprint = `SHA256:${digest}`;
+          const actualFingerprint = `SHA256:${digest}`;
+          this.hostKeyFingerprint = actualFingerprint;
+          const check = verifyHostKeyFingerprint({
+            actualFingerprint,
+            expectedFingerprint: this.options.expectedHostKeyFingerprint,
+            policy: this.options.hostKeyPolicy ?? "tofu",
+          });
+          if (!check.ok) {
+            this.hostKeyError = check.error;
+            return false;
+          }
           return true;
         },
       });

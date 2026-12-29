@@ -6,10 +6,12 @@ import {
   executeTemplateDeploy,
   executeTemplateRollback,
   hasUnsafeZipEntries,
+  hasUnsafeZipModes,
   makeReleaseId,
   sanitizeRemoteFileName,
   shellQuote,
 } from "../src/templates.ts";
+import { verifyHostKeyFingerprint } from "../src/ssh-transport.ts";
 import { runClaimedJob } from "../src/executor.ts";
 
 function makeBaseJob(overrides = {}) {
@@ -74,6 +76,10 @@ test("helpers quote shell strings, sanitize file names, and detect Zip Slip", ()
   assert.equal(hasUnsafeZipEntries(["app/../../etc/passwd"]), "app/../../etc/passwd");
   assert.equal(hasUnsafeZipEntries(["/etc/shadow"]), "/etc/shadow");
   assert.equal(hasUnsafeZipEntries(["C:\\Windows\\win.ini"]), "C:\\Windows\\win.ini");
+  assert.equal(hasUnsafeZipEntries(["ok\0evil"]), "ok\0evil");
+  assert.equal(hasUnsafeZipModes("-rw-r--r--  3.0 unx 12 tx defN 26-Dec-29 04:00 app/index.js"), null);
+  assert.ok(hasUnsafeZipModes("lrwxrwxrwx  3.0 unx 10 tx stor 26-Dec-29 04:00 app/escape"));
+  assert.ok(hasUnsafeZipModes("crw-rw-rw-  3.0 unx 0  bx stor 26-Dec-29 04:00 dev/null"));
   assert.equal(
     makeReleaseId("11111111-2222-3333-4444-555555555555", new Date("2026-12-29T04:00:00Z")),
     "20261229T040000Z-11111111"
@@ -257,6 +263,7 @@ test("runClaimedJob aborts cleanly as cancelled when heartbeat returns active=fa
     async heartbeat() { return false; },
     async appendLogs(_jobId, entries) { shippedLogs.push(...entries); },
     async completeJob(_jobId, payload) { completed = payload; return true; },
+    async pinHostKey() { return { matched: true, expectedFingerprint: "SHA256:mockfingerprint" }; },
   };
 
   const outcome = await runClaimedJob({
@@ -273,4 +280,108 @@ test("runClaimedJob aborts cleanly as cancelled when heartbeat returns active=fa
   assert.equal(completed?.status, "cancelled");
   assert.equal(ssh.calls.closed, true);
   assert.equal(shippedLogs.some((e) => e.message.includes("SuperSecretPassword!99")), false);
+});
+
+test("verifyHostKeyFingerprint enforces match, rejects mismatch, and rejects unpinned in strict mode", () => {
+  const fpA = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const fpB = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+  assert.deepEqual(
+    verifyHostKeyFingerprint({ actualFingerprint: fpA, expectedFingerprint: fpA, policy: "strict" }),
+    { ok: true, pinned: true }
+  );
+  assert.equal(
+    verifyHostKeyFingerprint({ actualFingerprint: fpB, expectedFingerprint: fpA, policy: "tofu" }).ok,
+    false
+  );
+  assert.equal(
+    verifyHostKeyFingerprint({ actualFingerprint: fpA, expectedFingerprint: null, policy: "strict" }).ok,
+    false
+  );
+  assert.deepEqual(
+    verifyHostKeyFingerprint({ actualFingerprint: fpA, expectedFingerprint: null, policy: "tofu" }),
+    { ok: true, pinned: false }
+  );
+});
+
+test("executor aborts before downloading artifact when pinHostKey reports mismatch", async () => {
+  let downloaded = false;
+  let completed = null;
+  const ssh = createMockSsh(async () => ({ code: 0, stdout: "", stderr: "" }));
+  const client = {
+    async claimJob() { return null; },
+    async downloadArtifact() { downloaded = true; },
+    async heartbeat() { return true; },
+    async appendLogs() {},
+    async completeJob(_jobId, payload) { completed = payload; return true; },
+    async pinHostKey() {
+      return {
+        matched: false,
+        expectedFingerprint: "SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+      };
+    },
+  };
+
+  const outcome = await runClaimedJob({
+    job: makeBaseJob(),
+    client,
+    runnerSecret: "runner_secret_abc123456",
+    heartbeatIntervalMs: 5000,
+    sshConnectTimeoutMs: 1000,
+    cmdTimeoutMs: 1000,
+    createSsh: () => ssh,
+  });
+
+  assert.equal(outcome.status, "failed");
+  assert.equal(downloaded, false);
+  assert.match(String(completed?.lastError || ""), /mismatch/i);
+});
+
+test("ZIP symlink mode and post-extraction symlink scan both block release promotion", async () => {
+  const sshMode = createMockSsh((cmd) => {
+    if (cmd.startsWith("readlink -f")) return { code: 0, stdout: "", stderr: "" };
+    if (cmd.includes("sha256sum")) return { code: 0, stdout: "abcd1234  link.zip", stderr: "" };
+    if (cmd.includes("command -v unzip")) return { code: 0, stdout: "", stderr: "" };
+    if (cmd.startsWith("unzip -Z1")) return { code: 0, stdout: "app/link", stderr: "" };
+    if (cmd.startsWith("unzip -Z ")) return { code: 0, stdout: "lrwxrwxrwx  3.0 unx 12 tx stor 26-Dec-29 04:00 app/link", stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  });
+
+  await assert.rejects(
+    () =>
+      executeTemplateDeploy({
+        job: makeBaseJob(),
+        localArtifactPath: "/tmp/link.zip",
+        ssh: sshMode,
+        log: () => {},
+        checkCancelled: () => {},
+        now: new Date("2026-12-29T04:00:00Z"),
+      }),
+    /symlink/i
+  );
+  assert.equal(sshMode.calls.exec.some((c) => c.startsWith("unzip -oq")), false);
+
+  const sshPost = createMockSsh((cmd) => {
+    if (cmd.startsWith("readlink -f")) return { code: 0, stdout: "", stderr: "" };
+    if (cmd.includes("sha256sum")) return { code: 0, stdout: "abcd1234   sneaky.zip", stderr: "" };
+    if (cmd.includes("command -v unzip")) return { code: 0, stdout: "", stderr: "" };
+    if (cmd.startsWith("unzip -Z1")) return { code: 0, stdout: "app/ok.txt", stderr: "" };
+    if (cmd.startsWith("unzip -Z ")) return { code: 0, stdout: "-rw-r--r--  3.0 unx 12 tx defN 26-Dec-29 04:00 app/ok.txt", stderr: "" };
+    if (cmd.startsWith("find ")) return { code: 0, stdout: "/opt/nevps-app/staging/20261229T040000Z-11111111/extracted/evil-link", stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  });
+
+  await assert.rejects(
+    () =>
+      executeTemplateDeploy({
+        job: makeBaseJob(),
+        localArtifactPath: "/tmp/sneaky.zip",
+        ssh: sshPost,
+        log: () => {},
+        checkCancelled: () => {},
+        now: new Date("2026-12-29T04:00:00Z"),
+      }),
+    /symlink/i
+  );
+  assert.equal(sshPost.calls.exec.some((c) => c.includes("ln -sfn")), false);
+  assert.equal(sshPost.calls.exec.some((c) => c.includes("&& mv ")), false);
 });
