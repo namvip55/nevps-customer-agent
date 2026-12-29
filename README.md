@@ -20,6 +20,10 @@ After deployment, configure the client with `https://<worker-host>/mcp` and the 
 
 Deploy, rollback, restart and stop remain confirmation-gated. The server never accepts arbitrary shell commands. Templates define the allowlisted actions and health checks.
 
+## Current MVP boundary
+
+The deployed control plane stores the artifact, validates ownership and scopes, creates a confirmation-gated job, and returns job status and logs. `confirm_deploy` currently places the job in `queued` with `template-executor-pending`. A separate NeVPS runner still needs to claim queued jobs and execute the allowlisted template steps over the VPS connection before this becomes a fully automatic deploy.
+
 ## Client examples
 
 ```json
