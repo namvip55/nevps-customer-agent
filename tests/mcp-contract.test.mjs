@@ -4,9 +4,9 @@ import fs from "node:fs";
 
 const read = file => fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 
-test("MCP defines dual-mode annotations (destructiveHint / readOnlyHint) and 20MB inline / 32MB request limits", () => {
+test("MCP defines 14 tools with proper annotations (v0.4.0) and 20MB inline / 32MB request limits", () => {
   const worker = read("src/worker.ts");
-  for (const tool of ["list_vps", "list_templates", "upload_artifact", "plan_deploy", "confirm_deploy", "deployment_status", "deployment_logs", "cancel_job", "rollback_deploy"]) {
+  for (const tool of ["list_vps", "list_templates", "list_playbooks", "diagnose_vps", "plan_playbook", "plan_exec", "vps_power_action", "upload_artifact", "plan_deploy", "confirm_deploy", "deployment_status", "deployment_logs", "cancel_job", "rollback_deploy"]) {
     assert.match(worker, new RegExp(`registerTool\\(\\"${tool}\\"`));
   }
   assert.match(worker, /Missing bearer token/);
@@ -17,8 +17,12 @@ test("MCP defines dual-mode annotations (destructiveHint / readOnlyHint) and 20M
   assert.match(worker, /registerTool\("confirm_deploy"[\s\S]*annotations: DESTRUCTIVE_ANNOTATIONS/);
   assert.match(worker, /registerTool\("rollback_deploy"[\s\S]*annotations: DESTRUCTIVE_ANNOTATIONS/);
   assert.match(worker, /registerTool\("cancel_job"[\s\S]*annotations: DESTRUCTIVE_ANNOTATIONS/);
+  assert.match(worker, /registerTool\("vps_power_action"[\s\S]*annotations: DESTRUCTIVE_ANNOTATIONS/);
   assert.match(worker, /registerTool\("list_vps"[\s\S]*annotations: READ_ONLY_ANNOTATIONS/);
-  assert.doesNotMatch(worker, /arbitrary shell|exec_command/i);
+  assert.match(worker, /registerTool\("list_playbooks"[\s\S]*annotations: READ_ONLY_ANNOTATIONS/);
+  assert.match(worker, /registerTool\("diagnose_vps"[\s\S]*annotations: READ_ONLY_ANNOTATIONS/);
+  assert.match(worker, /registerTool\("plan_playbook"[\s\S]*annotations: PLAN_ANNOTATIONS/);
+  assert.match(worker, /registerTool\("plan_exec"[\s\S]*annotations: PLAN_ANNOTATIONS/);
 });
 
 test("API client keeps authentication on every request and allowlists only confirmation_token", () => {
@@ -60,7 +64,7 @@ test("safeJson preserves confirmation_token for chat mode while redacting all se
 
 test("worker documents multi-VPS guidance and starter-template contains no real tokens", () => {
   const worker = read("src/worker.ts");
-  assert.match(worker, /version: "0\.3\.1"/);
+  assert.match(worker, /version: "0\.4\.0"/);
   assert.match(worker, /Omit vpsOrderId when reusing one artifact across multiple VPS/);
   assert.match(worker, /unique idempotencyKey per target VPS/);
 
@@ -75,6 +79,7 @@ test("worker documents multi-VPS guidance and starter-template contains no real 
     "starter-template/.env.example",
     "starter-template/.agents/skills/nevps-setup-mcp/SKILL.md",
     "starter-template/.agents/skills/nevps-fleet-deploy/SKILL.md",
+    "starter-template/.agents/skills/nevps-vps-doctor/SKILL.md",
     "starter-template/fleet/vps-fleet.example.json",
     "starter-template/artifacts/README.txt",
     "starter-template/scripts/upload-large.ps1",

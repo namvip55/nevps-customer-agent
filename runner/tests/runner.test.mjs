@@ -385,3 +385,76 @@ test("ZIP symlink mode and post-extraction symlink scan both block release promo
   assert.equal(sshPost.calls.exec.some((c) => c.includes("ln -sfn")), false);
   assert.equal(sshPost.calls.exec.some((c) => c.includes("&& mv ")), false);
 });
+
+test("executor handles ops playbook success, exec non-zero exit, and redacts secrets in stdout/stderr", async () => {
+  let completedOk = null;
+  const shippedOk = [];
+  const sshOk = createMockSsh(async (cmd) => {
+    assert.match(cmd, /^printf '%s' '[A-Za-z0-9+/=]+' \| base64 -d \| bash$/);
+    return {
+      code: 0,
+      stdout: "RAM_OK free=1.2G secret=SuperSecretPassword!99",
+      stderr: "",
+    };
+  });
+  const okClient = {
+    async claimJob() { return null; },
+    async downloadArtifact() { throw new Error("ops job must not download artifact"); },
+    async heartbeat() { return true; },
+    async appendLogs(_jobId, entries) { shippedOk.push(...entries); },
+    async completeJob(_jobId, payload) { completedOk = payload; return true; },
+    async pinHostKey() { return { matched: true, expectedFingerprint: "SHA256:mockfingerprint" }; },
+  };
+  const okOutcome = await runClaimedJob({
+    job: makeBaseJob({
+      action: "ops",
+      artifact: null,
+      template: { slug: "ops-playbook-linux", name: "Ops Playbook", kind: "ops", manifest: { os_family: "linux", mode: "playbook" } },
+      ops: { mode: "playbook", playbook_id: "full_diagnose", command: "free -h", timeout_sec: 60 },
+    }),
+    client: okClient,
+    runnerSecret: "runner_secret_abc123456",
+    heartbeatIntervalMs: 5000,
+    sshConnectTimeoutMs: 1000,
+    cmdTimeoutMs: 1000,
+    createSsh: () => sshOk,
+  });
+  assert.equal(okOutcome.status, "succeeded");
+  assert.equal(completedOk?.status, "succeeded");
+  assert.equal(completedOk?.result?.exit_code, 0);
+  assert.equal(completedOk?.result?.playbook_id, "full_diagnose");
+  assert.doesNotMatch(String(completedOk?.result?.stdout || ""), /SuperSecretPassword!99/);
+  assert.equal(shippedOk.some((e) => e.message.includes("SuperSecretPassword!99")), false);
+
+  let completedFail = null;
+  const sshFail = createMockSsh(async () => ({
+    code: 2,
+    stdout: "",
+    stderr: "boom SuperSecretPassword!99",
+  }));
+  const failClient = {
+    async claimJob() { return null; },
+    async downloadArtifact() {},
+    async heartbeat() { return true; },
+    async appendLogs() {},
+    async completeJob(_jobId, payload) { completedFail = payload; return true; },
+    async pinHostKey() { return { matched: true, expectedFingerprint: "SHA256:mockfingerprint" }; },
+  };
+  const failOutcome = await runClaimedJob({
+    job: makeBaseJob({
+      action: "ops",
+      artifact: null,
+      template: { slug: "ops-exec-linux", name: "Ops Exec", kind: "ops", manifest: { os_family: "linux", mode: "exec" } },
+      ops: { mode: "exec", command: "exit 2", timeout_sec: 30 },
+    }),
+    client: failClient,
+    runnerSecret: "runner_secret_abc123456",
+    heartbeatIntervalMs: 5000,
+    sshConnectTimeoutMs: 1000,
+    cmdTimeoutMs: 1000,
+    createSsh: () => sshFail,
+  });
+  assert.equal(failOutcome.status, "failed");
+  assert.equal(completedFail?.result?.exit_code, 2);
+  assert.doesNotMatch(String(completedFail?.lastError || ""), /SuperSecretPassword!99/);
+});

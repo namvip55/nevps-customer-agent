@@ -15,6 +15,21 @@ export class NeVpsApi {
 
   listVps() { return this.request("/api/customer-agent/vps"); }
   listTemplates() { return this.request("/api/customer-agent/templates"); }
+  listPlaybooks(os?: "linux" | "windows") {
+    return this.request(`/api/customer-agent/ops/playbooks${os ? `?os=${encodeURIComponent(os)}` : ""}`);
+  }
+  diagnoseVps(input: { vpsOrderId: string; playbookId?: string; params?: Record<string, string>; idempotencyKey?: string }) {
+    return this.request("/api/customer-agent/ops/diagnose", { method: "POST", body: JSON.stringify(input) });
+  }
+  planPlaybook(input: { vpsOrderId: string; playbookId: string; params?: Record<string, string>; timeoutSec?: number; idempotencyKey: string }) {
+    return this.request("/api/customer-agent/ops/playbook/plan", { method: "POST", body: JSON.stringify(input) });
+  }
+  planExec(input: { vpsOrderId: string; command: string; timeoutSec?: number; reason?: string; idempotencyKey: string }) {
+    return this.request("/api/customer-agent/ops/exec/plan", { method: "POST", body: JSON.stringify(input) });
+  }
+  powerAction(input: { vpsOrderId: string; cmd: "start" | "stop" | "reboot" | "shutdown" }) {
+    return this.request("/api/customer-agent/vps/power", { method: "POST", body: JSON.stringify(input) });
+  }
   uploadArtifact(input: { fileName: string; contentType?: string; base64: string; vpsOrderId?: string }) {
     return this.request("/api/customer-agent/artifacts", { method: "POST", body: JSON.stringify(input) });
   }

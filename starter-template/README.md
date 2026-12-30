@@ -15,6 +15,8 @@ Thư mục mẫu sạch để lập trình viên và khách hàng mở trực ti
 
 ## Ví dụ câu nhắn cho AI
 - *"Dùng skill nevps-setup-mcp để cài kết nối MCP nevps-customer giúp tôi."*
-- *"Kiểm tra danh sách VPS của tôi và báo máy nào đang online, máy Windows nào chưa bật kết nối."*
+- *"VPS của tôi đang lag / đầy ổ đĩa / mất mạng — khám bệnh và tối ưu giúp tôi."*
+- *"Mới mua VPS, setup môi trường treo game Windows (hoặc bot Python/Node trên Ubuntu) giúp tôi."*
+- *"Cài Google Chrome / Docker / chạy lệnh kiểm tra hoặc sửa lỗi bất kỳ trên VPS #12345."*
 - *"Cài file `artifacts/app.zip` lên nhóm VPS game: thử 1 máy trước cho ổn rồi mới cài hàng loạt phần còn lại."*
 - *"Xem `deploy-history.md` và quay lại bản ổn định trước cho VPS nhóm game."*

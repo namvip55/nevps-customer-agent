@@ -8,7 +8,7 @@ export type JobLogLevel = "info" | "warn" | "error";
 export interface ClaimedJob {
   id: string;
   status: "running" | "rolling_back";
-  action: "deploy" | "rollback";
+  action: "deploy" | "rollback" | "ops";
   attempt_count: number;
   release_id: string | null;
   previous_release_id: string | null;
@@ -22,7 +22,7 @@ export interface ClaimedJob {
   template: {
     slug: string;
     name: string;
-    kind: "game" | "tool";
+    kind: "game" | "tool" | "ops";
     manifest: Record<string, unknown>;
   };
   artifact: {
@@ -31,6 +31,12 @@ export interface ClaimedJob {
     file_size: number;
     content_type: string | null;
   } | null;
+  ops?: {
+    mode: "playbook" | "exec";
+    playbook_id?: string | null;
+    command: string;
+    timeout_sec?: number;
+  };
   ssh_target: {
     host: string;
     port: number;

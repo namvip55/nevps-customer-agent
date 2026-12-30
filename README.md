@@ -6,10 +6,15 @@ Remote MCP server for Claude Code, Antigravity and Codex. It lets a customer lis
 
 After deployment, configure the client with `https://<worker-host>/mcp` and the customer API token. The token is sent as `Authorization: Bearer ...` on each request.
 
-## Tools
+## Tools (14 MCP tools)
 
 - `list_vps`
 - `list_templates`
+- `list_playbooks`
+- `diagnose_vps`
+- `plan_playbook`
+- `plan_exec`
+- `vps_power_action`
 - `upload_artifact`
 - `plan_deploy`
 - `confirm_deploy`
@@ -18,15 +23,15 @@ After deployment, configure the client with `https://<worker-host>/mcp` and the 
 - `cancel_job`
 - `rollback_deploy`
 
-Deploy, rollback, restart and stop remain confirmation-gated. The server never accepts arbitrary shell commands. Templates define the allowlisted actions and health checks.
+Deploy, playbooks, custom exec, rollback, and power actions remain confirmation-gated (except read-only `diagnose_vps`). `plan_exec` lets customers configure and repair their own VPS freely while blocking prohibited mining/DDoS/port-scan tools on shared NAT infrastructure.
 
 ## Current MVP boundary
 
-The control plane stores the artifact, validates ownership and scopes, creates a confirmation-gated job, and returns job status and logs. `confirm_deploy` queues the job for the standalone Linux SSH template executor in [`runner/`](runner/README.md).
+The control plane stores artifacts, validates ownership/scopes, creates confirmation-gated deploy/ops jobs, and returns durable status and logs. `confirm_deploy` queues jobs for the standalone Linux SSH runner ([`runner/`](runner/README.md)) or the Windows Outbound Agent (`v0.2.0`).
 
-The runner polls queued Linux jobs, streams artifacts from R2, validates ZIP safety (Zip Slip check), uploads via SFTP, performs atomic release symlink flips, runs health checks, auto-rolls back on post-switch failure, and masks secrets in logs. See [`runner/README.md`](runner/README.md) to run it.
+The runner polls queued Linux jobs (deploy, rollback, and `ops` playbook/exec), streams artifacts from R2, validates ZIP safety (Zip Slip + symlink check), performs atomic symlink flips, runs health checks, auto-rolls back on failure, and masks secrets in logs.
 
-For **Windows NAT VPS (Windows Server 2012–2022)**, use approved templates `game-zip-windows` and `tool-exe-windows`. Customers install the lightweight outbound Windows Agent (`C:\NeVPS-Agent\agent.ps1`) with a 1-line PowerShell command copied from `https://nevps.cloud/customer-agent`.
+For **Windows NAT VPS (Windows Server 2012–2022)**, use `game-zip-windows` / `tool-exe-windows` or ops playbooks/exec. Customers install/upgrade the outbound Windows Agent (`C:\NeVPS-Agent\agent.ps1` `v0.2.0`) with a 1-line PowerShell command copied from `https://nevps.cloud/customer-agent`.
 
 ## Multi-VPS Starter Template
 

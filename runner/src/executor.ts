@@ -105,6 +105,67 @@ export async function runClaimedJob(options: RunJobOptions): Promise<{
     }
     await flushLogs();
 
+    if (job.action === "ops" || job.template.kind === "ops") {
+      const command = job.ops?.command ?? "";
+      if (!command.trim()) {
+        throw new DeployError("Ops command payload missing from claimed job.");
+      }
+      const timeoutSec = Math.min(
+        300,
+        Math.max(10, Math.round(job.ops?.timeout_sec ?? 120))
+      );
+      const opsMode = job.ops?.mode ?? "playbook";
+      const playbookId = job.ops?.playbook_id ?? null;
+      enqueueLog(
+        "info",
+        `Executing Linux ops (${opsMode}${playbookId ? `: ${playbookId}` : ""}, timeout=${timeoutSec}s).`
+      );
+      await flushLogs();
+      checkCancelled();
+
+      const commandB64 = Buffer.from(command, "utf8").toString("base64");
+      const execRes = await ssh.exec(`printf '%s' '${commandB64}' | base64 -d | bash`, {
+        timeoutMs: timeoutSec * 1000,
+      });
+      checkCancelled();
+
+      const stdoutTail = redact(execRes.stdout || "").slice(-12_000);
+      const stderrTail = redact(execRes.stderr || "").slice(-12_000);
+      const outLines = stdoutTail
+        .split(/\r?\n/)
+        .filter((line) => line.trim().length > 0)
+        .slice(0, 40);
+      for (const line of outLines) {
+        enqueueLog("info", line.slice(0, 1800));
+      }
+      const errLines = stderrTail
+        .split(/\r?\n/)
+        .filter((line) => line.trim().length > 0)
+        .slice(0, 15);
+      for (const line of errLines) {
+        enqueueLog("warn", line.slice(0, 1800));
+      }
+      await flushLogs();
+
+      const status = execRes.code === 0 ? "succeeded" : "failed";
+      const lastError =
+        execRes.code === 0
+          ? null
+          : redact(stderrTail || stdoutTail || `Command exited with code ${execRes.code}`).slice(0, 1500);
+      await client.completeJob(job.id, {
+        status,
+        lastError,
+        result: {
+          ops_mode: opsMode,
+          playbook_id: playbookId,
+          exit_code: execRes.code,
+          stdout: stdoutTail,
+          stderr: stderrTail,
+        },
+      });
+      return { status };
+    }
+
     if (job.action === "rollback") {
       const result = await executeTemplateRollback({
         job,

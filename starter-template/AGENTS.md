@@ -9,14 +9,16 @@ Bạn đang làm việc trong **NeVPS AI Workspace** để quản lý và triể
 - `deploy-history.md`: Nhật ký các đợt triển khai (`jobId`, VPS, file, trạng thái) để dễ kiểm tra log và rollback theo cụm.
 - `.agents/skills/`:
   - `nevps-setup-mcp`: Cài/sửa/kiểm tra kết nối MCP khi tool chưa xuất hiện.
+  - `nevps-vps-doctor`: Bác sĩ & kỹ sư VPS A–Z cho người low-tech (khám bệnh `diagnose_vps`, 23 playbook 1-click, chạy lệnh tùy ý `plan_exec`, bật/tắt/reboot `vps_power_action`).
   - `nevps-fleet-deploy`: Quy trình chuẩn triển khai 1 VPS và hàng loạt nhiều VPS (Canary → Batch → Rollback).
 
 ## Quy tắc an toàn bắt buộc
 1. **Không rò rỉ bí mật:** Tuyệt đối KHÔNG in toàn bộ giá trị `NEVPS_MCP_TOKEN` hoặc header `Authorization: Bearer ...` ra khung chat, log hay `deploy-history.md`. Không yêu cầu người dùng dán mật khẩu VPS vào chat.
-2. **Luôn xác nhận trước thay đổi phá hủy:** Trước mọi lệnh `confirm_deploy`, `rollback_deploy` hoặc `cancel_job`, phải trình bày **bảng ma trận** (`VPS | OS | Template | File | Ghi chú`) và đợi người dùng xác nhận rõ ràng.
-   - Chế độ `chat`: có `confirmation_token` từ `plan_deploy` vẫn PHẢI hỏi người dùng trước khi gọi `confirm_deploy`.
+2. **Luôn xác nhận trước thay đổi:** Trước mọi lệnh `confirm_deploy`, `rollback_deploy`, `cancel_job` hoặc `vps_power_action`, phải trình bày **bảng ma trận** (`VPS | OS | Hành động/Template/Lệnh | Ghi chú`) và đợi người dùng xác nhận rõ ràng.
+   - Chế độ `chat`: có `confirmation_token` vẫn PHẢI hỏi người dùng trước khi gọi `confirm_deploy`.
    - Chế độ `web`: không có `confirmation_token`, gửi `approval_url` cho người dùng tự bấm Đồng ý trên `https://nevps.cloud/customer-agent` (nhắc có nút **Đồng ý tất cả** khi duyệt nhiều VPS).
-3. **Không tự chế lệnh shell trên VPS:** Mọi thao tác cài đặt chỉ đi qua template chuẩn từ `list_templates` (`game-zip-windows`, `tool-exe-windows`, `game-zip-linux`, `tool-script-linux`).
+   - Ngoại lệ cứu hộ: `diagnose_vps` chạy ngay không cần duyệt; `vps_power_action` luôn hỏi xác nhận ngay trong chat AI.
+3. **Toàn quyền trên VPS của khách — bảo vệ hạ tầng chung:** Có thể dùng `plan_exec` để cài/sửa bất kỳ thứ gì trên VPS của chính khách hàng (hỏng OS có thể cài lại tại `https://nevps.cloud/vps`). Không đổi cổng SSH (`22`) / RDP (`3389`) trên VPS NAT; không chạy công cụ đào coin, quét port hay DDoS.
 
 ## Quy tắc vàng khi triển khai nhiều VPS (Multi-VPS)
 1. **Kiểm tra sức khỏe cụm máy trước:** Gọi `list_vps` và `list_templates`, đối chiếu với `fleet/vps-fleet.json`. Với VPS Windows, kiểm tra `windows_agent.paired` và `windows_agent.online`.
