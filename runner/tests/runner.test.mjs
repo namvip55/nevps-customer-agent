@@ -11,7 +11,12 @@ import {
   sanitizeRemoteFileName,
   shellQuote,
 } from "../src/templates.ts";
-import { verifyHostKeyFingerprint } from "../src/ssh-transport.ts";
+import {
+  SshExecAbortedError,
+  SshExecTimeoutError,
+  TailBuffer,
+  verifyHostKeyFingerprint,
+} from "../src/ssh-transport.ts";
 import { runClaimedJob } from "../src/executor.ts";
 
 function makeBaseJob(overrides = {}) {
@@ -43,9 +48,9 @@ function createMockSsh(handler) {
     async connect() {
       return { hostKeyFingerprint: "SHA256:mockfingerprint" };
     },
-    async exec(command) {
+    async exec(command, opts = {}) {
       calls.exec.push(command);
-      return handler(command, calls);
+      return handler(command, calls, opts);
     },
     async uploadFile(localPath, remotePath) {
       calls.uploads.push({ localPath, remotePath });
@@ -56,17 +61,33 @@ function createMockSsh(handler) {
   };
 }
 
-test("redact masks SSH password, runner secret, bearer tokens, nevps_ct_ tokens, and private keys", () => {
+test("redact masks secrets, quoted passwords, psk, token, nevps_wn_, URL credentials, and preserves >2KB output unless capped", () => {
   const redact = createRedactor(["SuperSecretPassword!99", "runner_secret_abc123456"]);
+  const longPad = "A".repeat(3500);
   const input =
-    "login password=SuperSecretPassword!99 runner=runner_secret_abc123456 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload tok=nevps_ct_1234567890abcdef -----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----";
+    `${longPad} login password="QuotedSecret!1" psk='WifiPsk!2' token=tok_xyz123 nevps_wn_1234567890abcdef http://alice:proxyPass99@proxy.example:8080 runner=runner_secret_abc123456 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload tok=nevps_ct_1234567890abcdef -----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY----- END_MARKER`;
   const output = redact(input);
+  assert.ok(output.length > 3500, "redactor without maxLength must not truncate at 2000 chars");
+  assert.match(output, /END_MARKER$/);
   assert.doesNotMatch(output, /SuperSecretPassword!99/);
+  assert.doesNotMatch(output, /QuotedSecret!1/);
+  assert.doesNotMatch(output, /WifiPsk!2/);
+  assert.doesNotMatch(output, /tok_xyz123/);
+  assert.doesNotMatch(output, /proxyPass99/);
+  assert.doesNotMatch(output, /nevps_wn_1234567890abcdef/);
   assert.doesNotMatch(output, /runner_secret_abc123456/);
   assert.doesNotMatch(output, /eyJhbGciOiJIUzI1NiJ9/);
   assert.doesNotMatch(output, /nevps_ct_1234567890abcdef/);
   assert.doesNotMatch(output, /BEGIN OPENSSH PRIVATE KEY/);
-  assert.match(output, /\[redacted\]/);
+  assert.match(output, /http:\/\/\[redacted\]@proxy\.example:8080/);
+  assert.equal(redact(input, 2000).length, 2000);
+
+  const tb = new TailBuffer(10);
+  tb.append(Buffer.from("123456"));
+  assert.equal(tb.truncated, false);
+  tb.append(Buffer.from("7890abcd"));
+  assert.equal(tb.truncated, true);
+  assert.equal(tb.toString(), "567890abcd");
 });
 
 test("helpers quote shell strings, sanitize file names, and detect Zip Slip", () => {
@@ -386,15 +407,22 @@ test("ZIP symlink mode and post-extraction symlink scan both block release promo
   assert.equal(sshPost.calls.exec.some((c) => c.includes("&& mv ")), false);
 });
 
-test("executor handles ops playbook success, exec non-zero exit, and redacts secrets in stdout/stderr", async () => {
+test("executor handles ops preflight, setsid execution, >2KB stdout tail with truncation flags, and secret redaction", async () => {
   let completedOk = null;
   const shippedOk = [];
+  const bigTail = "X".repeat(13_000) + "\nFINAL_LINE_OK secret=SuperSecretPassword!99";
   const sshOk = createMockSsh(async (cmd) => {
-    assert.match(cmd, /^printf '%s' '[A-Za-z0-9+/=]+' \| base64 -d \| bash$/);
+    if (cmd.includes("MISSING_BIN:")) {
+      return { code: 0, stdout: "PREFLIGHT_OK:setsid=1", stderr: "" };
+    }
+    assert.match(cmd, /setsid bash -c/);
+    assert.match(cmd, /base64 -d > "\$SCRIPT"/);
     return {
       code: 0,
-      stdout: "RAM_OK free=1.2G secret=SuperSecretPassword!99",
+      stdout: bigTail,
       stderr: "",
+      stdoutTruncated: false,
+      stderrTruncated: false,
     };
   });
   const okClient = {
@@ -423,15 +451,25 @@ test("executor handles ops playbook success, exec non-zero exit, and redacts sec
   assert.equal(completedOk?.status, "succeeded");
   assert.equal(completedOk?.result?.exit_code, 0);
   assert.equal(completedOk?.result?.playbook_id, "full_diagnose");
+  assert.equal(completedOk?.result?.stdout_truncated, true);
+  assert.equal(completedOk?.result?.stderr_truncated, false);
+  assert.equal(String(completedOk?.result?.stdout || "").length, 12_000);
+  assert.match(String(completedOk?.result?.stdout || ""), /FINAL_LINE_OK/);
   assert.doesNotMatch(String(completedOk?.result?.stdout || ""), /SuperSecretPassword!99/);
   assert.equal(shippedOk.some((e) => e.message.includes("SuperSecretPassword!99")), false);
 
   let completedFail = null;
-  const sshFail = createMockSsh(async () => ({
-    code: 2,
-    stdout: "",
-    stderr: "boom SuperSecretPassword!99",
-  }));
+  const sshFail = createMockSsh(async (cmd) => {
+    if (cmd.includes("MISSING_BIN:")) {
+      return { code: 0, stdout: "PREFLIGHT_OK:setsid=0", stderr: "" };
+    }
+    assert.doesNotMatch(cmd, /setsid bash/);
+    return {
+      code: 2,
+      stdout: "",
+      stderr: "boom SuperSecretPassword!99",
+    };
+  });
   const failClient = {
     async claimJob() { return null; },
     async downloadArtifact() {},
@@ -456,5 +494,122 @@ test("executor handles ops playbook success, exec non-zero exit, and redacts sec
   });
   assert.equal(failOutcome.status, "failed");
   assert.equal(completedFail?.result?.exit_code, 2);
+  assert.equal(completedFail?.result?.stdout_truncated, false);
+  assert.equal(completedFail?.result?.stderr_truncated, false);
   assert.doesNotMatch(String(completedFail?.lastError || ""), /SuperSecretPassword!99/);
+});
+
+test("executor fails cleanly on missing bash/base64 preflight and kills remote process group on cancel or timeout", async () => {
+  // 1. Missing bash preflight
+  let preflightCompleted = null;
+  const sshMissing = createMockSsh(async (cmd) => {
+    if (cmd.includes("MISSING_BIN:")) {
+      return { code: 127, stdout: "", stderr: "MISSING_BIN:base64" };
+    }
+    throw new Error("should not run ops when preflight failed");
+  });
+  const preflightClient = {
+    async claimJob() { return null; },
+    async downloadArtifact() {},
+    async heartbeat() { return true; },
+    async appendLogs() {},
+    async completeJob(_jobId, payload) { preflightCompleted = payload; return true; },
+    async pinHostKey() { return { matched: true, expectedFingerprint: "SHA256:mockfingerprint" }; },
+  };
+  const preflightRes = await runClaimedJob({
+    job: makeBaseJob({
+      action: "ops",
+      artifact: null,
+      template: { slug: "ops-exec-linux", name: "Ops Exec", kind: "ops", manifest: { os_family: "linux", mode: "exec" } },
+      ops: { mode: "exec", command: "echo hi", timeout_sec: 30 },
+    }),
+    client: preflightClient,
+    runnerSecret: "runner_secret_abc123456",
+    heartbeatIntervalMs: 5000,
+    sshConnectTimeoutMs: 1000,
+    cmdTimeoutMs: 1000,
+    createSsh: () => sshMissing,
+  });
+  assert.equal(preflightRes.status, "failed");
+  assert.match(String(preflightCompleted?.lastError || ""), /Preflight Linux.*base64/i);
+
+  // 2. Active cancel via AbortSignal sends TERM/KILL to process group
+  let cancelCompleted = null;
+  const sshCancel = createMockSsh(async (cmd, _calls, opts) => {
+    if (cmd.includes("MISSING_BIN:")) {
+      return { code: 0, stdout: "PREFLIGHT_OK:setsid=1", stderr: "" };
+    }
+    if (cmd.includes("kill -TERM")) {
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return new Promise((_resolve, reject) => {
+      if (opts?.signal?.aborted) {
+        reject(new SshExecAbortedError());
+        return;
+      }
+      opts?.signal?.addEventListener("abort", () => reject(new SshExecAbortedError()), { once: true });
+    });
+  });
+  const cancelClient = {
+    async claimJob() { return null; },
+    async downloadArtifact() {},
+    async heartbeat() { return false; },
+    async appendLogs() {},
+    async completeJob(_jobId, payload) { cancelCompleted = payload; return true; },
+    async pinHostKey() { return { matched: true, expectedFingerprint: "SHA256:mockfingerprint" }; },
+  };
+  const cancelRes = await runClaimedJob({
+    job: makeBaseJob({
+      action: "ops",
+      artifact: null,
+      template: { slug: "ops-exec-linux", name: "Ops Exec", kind: "ops", manifest: { os_family: "linux", mode: "exec" } },
+      ops: { mode: "exec", command: "sleep 300", timeout_sec: 300 },
+    }),
+    client: cancelClient,
+    runnerSecret: "runner_secret_abc123456",
+    heartbeatIntervalMs: 15,
+    sshConnectTimeoutMs: 1000,
+    cmdTimeoutMs: 1000,
+    createSsh: () => sshCancel,
+  });
+  assert.equal(cancelRes.status, "cancelled");
+  assert.equal(cancelCompleted?.status, "cancelled");
+  assert.ok(sshCancel.calls.exec.some((c) => c.includes('kill -TERM -"$PID"') && c.includes('kill -KILL -"$PID"')));
+
+  // 3. Timeout sends TERM/KILL to process group
+  let timeoutCompleted = null;
+  const sshTimeout = createMockSsh(async (cmd) => {
+    if (cmd.includes("MISSING_BIN:")) {
+      return { code: 0, stdout: "PREFLIGHT_OK:setsid=1", stderr: "" };
+    }
+    if (cmd.includes("kill -TERM")) {
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    throw new SshExecTimeoutError(10_000);
+  });
+  const timeoutClient = {
+    async claimJob() { return null; },
+    async downloadArtifact() {},
+    async heartbeat() { return true; },
+    async appendLogs() {},
+    async completeJob(_jobId, payload) { timeoutCompleted = payload; return true; },
+    async pinHostKey() { return { matched: true, expectedFingerprint: "SHA256:mockfingerprint" }; },
+  };
+  const timeoutRes = await runClaimedJob({
+    job: makeBaseJob({
+      action: "ops",
+      artifact: null,
+      template: { slug: "ops-exec-linux", name: "Ops Exec", kind: "ops", manifest: { os_family: "linux", mode: "exec" } },
+      ops: { mode: "exec", command: "sleep 300", timeout_sec: 10 },
+    }),
+    client: timeoutClient,
+    runnerSecret: "runner_secret_abc123456",
+    heartbeatIntervalMs: 5000,
+    sshConnectTimeoutMs: 1000,
+    cmdTimeoutMs: 1000,
+    createSsh: () => sshTimeout,
+  });
+  assert.equal(timeoutRes.status, "failed");
+  assert.match(String(timeoutCompleted?.lastError || ""), /vượt quá thời gian chờ 10s/);
+  assert.ok(sshTimeout.calls.exec.some((c) => c.includes('kill -TERM -"$PID"') && c.includes('kill -KILL -"$PID"')));
 });

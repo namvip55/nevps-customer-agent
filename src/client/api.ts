@@ -27,7 +27,7 @@ export class NeVpsApi {
   planExec(input: { vpsOrderId: string; command: string; timeoutSec?: number; reason?: string; idempotencyKey: string }) {
     return this.request("/api/customer-agent/ops/exec/plan", { method: "POST", body: JSON.stringify(input) });
   }
-  powerAction(input: { vpsOrderId: string; cmd: "start" | "stop" | "reboot" | "shutdown" }) {
+  powerAction(input: { vpsOrderId: string; cmd: "start" | "stop" | "reboot" | "shutdown"; idempotencyKey?: string }) {
     return this.request("/api/customer-agent/vps/power", { method: "POST", body: JSON.stringify(input) });
   }
   uploadArtifact(input: { fileName: string; contentType?: string; base64: string; vpsOrderId?: string }) {

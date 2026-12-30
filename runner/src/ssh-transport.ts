@@ -5,13 +5,35 @@ export interface SshExecResult {
   code: number;
   stdout: string;
   stderr: string;
+  stdoutTruncated?: boolean;
+  stderrTruncated?: boolean;
+}
+
+export interface SshExecOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  maxCaptureBytes?: number;
 }
 
 export interface SshTransport {
   connect(): Promise<{ hostKeyFingerprint: string }>;
-  exec(command: string, opts?: { timeoutMs?: number }): Promise<SshExecResult>;
+  exec(command: string, opts?: SshExecOptions): Promise<SshExecResult>;
   uploadFile(localPath: string, remotePath: string): Promise<void>;
   close(): Promise<void>;
+}
+
+export class SshExecAbortedError extends Error {
+  constructor(message = "SSH command aborted") {
+    super(message);
+    this.name = "AbortError";
+  }
+}
+
+export class SshExecTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`SSH command timed out after ${timeoutMs}ms`);
+    this.name = "TimeoutError";
+  }
 }
 
 export type HostKeyPolicy = "tofu" | "strict";
@@ -57,17 +79,41 @@ export function verifyHostKeyFingerprint(params: {
   return { ok: true, pinned: true };
 }
 
-const MAX_CAPTURE_BYTES = 16 * 1024;
+const DEFAULT_MAX_CAPTURE_BYTES = 16 * 1024;
 
-function appendCapped(chunks: Buffer[], total: { bytes: number }, chunk: Buffer) {
-  if (total.bytes >= MAX_CAPTURE_BYTES) return;
-  const remaining = MAX_CAPTURE_BYTES - total.bytes;
-  if (chunk.length <= remaining) {
-    chunks.push(chunk);
-    total.bytes += chunk.length;
-  } else {
-    chunks.push(chunk.subarray(0, remaining));
-    total.bytes += remaining;
+export class TailBuffer {
+  private chunks: Buffer[] = [];
+  private totalBytes = 0;
+  public truncated = false;
+
+  constructor(private readonly maxBytes: number) {}
+
+  append(chunk: Buffer): void {
+    if (chunk.length === 0) return;
+    if (chunk.length >= this.maxBytes) {
+      this.chunks = [chunk.subarray(chunk.length - this.maxBytes)];
+      this.totalBytes = this.maxBytes;
+      this.truncated = true;
+      return;
+    }
+    this.chunks.push(chunk);
+    this.totalBytes += chunk.length;
+    while (this.totalBytes > this.maxBytes && this.chunks.length > 0) {
+      this.truncated = true;
+      const overflow = this.totalBytes - this.maxBytes;
+      const first = this.chunks[0];
+      if (first.length <= overflow) {
+        this.chunks.shift();
+        this.totalBytes -= first.length;
+      } else {
+        this.chunks[0] = first.subarray(overflow);
+        this.totalBytes -= overflow;
+      }
+    }
+  }
+
+  toString(): string {
+    return Buffer.concat(this.chunks).toString("utf8").trim();
   }
 }
 
@@ -130,55 +176,102 @@ export class NodeSshTransport implements SshTransport {
     });
   }
 
-  async exec(command: string, opts: { timeoutMs?: number } = {}): Promise<SshExecResult> {
+  async exec(command: string, opts: SshExecOptions = {}): Promise<SshExecResult> {
+    if (opts.signal?.aborted) {
+      throw new SshExecAbortedError();
+    }
     const timeoutMs = opts.timeoutMs ?? this.options.defaultCmdTimeoutMs;
+    const maxCaptureBytes = opts.maxCaptureBytes ?? DEFAULT_MAX_CAPTURE_BYTES;
+
     return new Promise((resolve, reject) => {
       let settled = false;
       let timer: NodeJS.Timeout | null = null;
+      let activeStream: { close(): void; destroy?: () => void } | null = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (opts.signal) {
+          opts.signal.removeEventListener("abort", onAbort);
+        }
+      };
+
+      const closeActiveStream = () => {
+        if (!activeStream) return;
+        try {
+          activeStream.close();
+        } catch {
+          // ignore close error
+        }
+        try {
+          activeStream.destroy?.();
+        } catch {
+          // ignore destroy error
+        }
+      };
+
+      const onAbort = () => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          closeActiveStream();
+          reject(new SshExecAbortedError());
+        }
+      };
+
+      if (opts.signal) {
+        opts.signal.addEventListener("abort", onAbort, { once: true });
+      }
 
       this.client.exec(command, { pty: false }, (err, stream) => {
         if (err) {
           if (!settled) {
             settled = true;
+            cleanup();
             reject(err);
           }
           return;
         }
 
-        const outChunks: Buffer[] = [];
-        const errChunks: Buffer[] = [];
-        const outBytes = { bytes: 0 };
-        const errBytes = { bytes: 0 };
+        activeStream = stream;
+        if (opts.signal?.aborted) {
+          onAbort();
+          return;
+        }
+
+        const outBuf = new TailBuffer(maxCaptureBytes);
+        const errBuf = new TailBuffer(maxCaptureBytes);
 
         timer = setTimeout(() => {
           if (!settled) {
             settled = true;
-            try {
-              stream.close();
-            } catch {
-              // ignore close error
-            }
-            reject(new Error(`SSH command timed out after ${timeoutMs}ms`));
+            cleanup();
+            closeActiveStream();
+            reject(new SshExecTimeoutError(timeoutMs));
           }
         }, timeoutMs);
 
-        stream.on("data", (chunk: Buffer) => appendCapped(outChunks, outBytes, chunk));
-        stream.stderr.on("data", (chunk: Buffer) => appendCapped(errChunks, errBytes, chunk));
+        stream.on("data", (chunk: Buffer) => outBuf.append(chunk));
+        stream.stderr.on("data", (chunk: Buffer) => errBuf.append(chunk));
         stream.once("close", (code: number | null) => {
-          if (timer) clearTimeout(timer);
           if (!settled) {
             settled = true;
+            cleanup();
             resolve({
               code: code ?? -1,
-              stdout: Buffer.concat(outChunks).toString("utf8").trim(),
-              stderr: Buffer.concat(errChunks).toString("utf8").trim(),
+              stdout: outBuf.toString(),
+              stderr: errBuf.toString(),
+              stdoutTruncated: outBuf.truncated,
+              stderrTruncated: errBuf.truncated,
             });
           }
         });
         stream.once("error", (streamErr: Error) => {
-          if (timer) clearTimeout(timer);
           if (!settled) {
             settled = true;
+            cleanup();
             reject(streamErr);
           }
         });

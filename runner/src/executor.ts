@@ -3,13 +3,21 @@ import os from "node:os";
 import path from "node:path";
 import type { ClaimedJob, ControlPlaneClient, LogEntry } from "./control-plane-client.js";
 import { createRedactor } from "./redact.js";
-import { NodeSshTransport, type HostKeyPolicy, type SshTransport } from "./ssh-transport.js";
+import {
+  NodeSshTransport,
+  type HostKeyPolicy,
+  type SshTransport,
+} from "./ssh-transport.js";
 import {
   DeployError,
   executeTemplateDeploy,
   executeTemplateRollback,
   sanitizeRemoteFileName,
+  shellQuote,
 } from "./templates.js";
+
+const MAX_OPS_RESULT_CHARS = 12_000;
+const OPS_CAPTURE_BYTES = 64 * 1024;
 
 export interface RunJobOptions {
   job: ClaimedJob;
@@ -29,6 +37,63 @@ class CancelledError extends Error {
   }
 }
 
+export function buildLinuxOpsPreflightCommand(): string {
+  return [
+    'for bin in bash base64; do command -v "$bin" >/dev/null 2>&1 || { echo "MISSING_BIN:$bin" >&2; exit 127; }; done',
+    'if command -v setsid >/dev/null 2>&1; then echo "PREFLIGHT_OK:setsid=1"; else echo "PREFLIGHT_OK:setsid=0"; fi',
+  ].join("; ");
+}
+
+export function buildLinuxOpsExecCommand(params: {
+  commandB64: string;
+  scriptPath: string;
+  pidFile: string;
+  useSetsid: boolean;
+}): string {
+  const qScript = shellQuote(params.scriptPath);
+  const qPid = shellQuote(params.pidFile);
+  const launchLine = params.useSetsid
+    ? `setsid bash -c 'printf "%s\\n" "$$" > "$1"; exec bash "$2"' _ "$PIDFILE" "$SCRIPT" &`
+    : `bash -c 'printf "%s\\n" "$$" > "$1"; exec bash "$2"' _ "$PIDFILE" "$SCRIPT" &`;
+
+  return [
+    "umask 077",
+    `SCRIPT=${qScript}`,
+    `PIDFILE=${qPid}`,
+    'cleanup() { rm -f "$SCRIPT" "$PIDFILE"; }',
+    "trap cleanup EXIT",
+    `printf '%s' '${params.commandB64}' | base64 -d > "$SCRIPT"`,
+    'chmod 700 "$SCRIPT"',
+    launchLine,
+    "PID=$!",
+    '[ -s "$PIDFILE" ] || printf "%s\\n" "$PID" > "$PIDFILE"',
+    'wait "$PID"',
+    "RC=$?",
+    'exit "$RC"',
+  ].join("\n");
+}
+
+export function buildLinuxOpsKillCommand(params: {
+  scriptPath: string;
+  pidFile: string;
+}): string {
+  const qScript = shellQuote(params.scriptPath);
+  const qPid = shellQuote(params.pidFile);
+  return [
+    `PIDFILE=${qPid}`,
+    `SCRIPT=${qScript}`,
+    'if [ -f "$PIDFILE" ]; then',
+    '  PID=$(tr -dc "0-9" < "$PIDFILE" 2>/dev/null || true)',
+    '  if [ -n "$PID" ]; then',
+    '    kill -TERM -"$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null || true',
+    "    sleep 2",
+    '    kill -KILL -"$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true',
+    "  fi",
+    "fi",
+    'rm -f "$PIDFILE" "$SCRIPT"',
+  ].join("\n");
+}
+
 export async function runClaimedJob(options: RunJobOptions): Promise<{
   status: "succeeded" | "failed" | "rolled_back" | "cancelled";
 }> {
@@ -37,9 +102,10 @@ export async function runClaimedJob(options: RunJobOptions): Promise<{
   const logQueue: LogEntry[] = [];
   let flushChain = Promise.resolve();
   let cancelled = false;
+  const abortController = new AbortController();
 
   const enqueueLog = (level: LogEntry["level"], message: string) => {
-    logQueue.push({ level, message: redact(message) });
+    logQueue.push({ level, message: redact(message, 2000) });
   };
 
   const flushLogs = async () => {
@@ -61,7 +127,10 @@ export async function runClaimedJob(options: RunJobOptions): Promise<{
     void (async () => {
       try {
         const active = await client.heartbeat(job.id);
-        if (!active) cancelled = true;
+        if (!active) {
+          cancelled = true;
+          abortController.abort();
+        }
       } catch {
         // Keep trying on transient heartbeat error
       }
@@ -116,21 +185,90 @@ export async function runClaimedJob(options: RunJobOptions): Promise<{
       );
       const opsMode = job.ops?.mode ?? "playbook";
       const playbookId = job.ops?.playbook_id ?? null;
+
+      checkCancelled();
+      const preflight = await ssh.exec(buildLinuxOpsPreflightCommand(), {
+        timeoutMs: 15_000,
+        signal: abortController.signal,
+      });
+      checkCancelled();
+      if (preflight.code !== 0) {
+        const missingDetail = redact(preflight.stderr || preflight.stdout || `exit code ${preflight.code}`, 300);
+        throw new DeployError(
+          `Preflight Linux thất bại: VPS thiếu tiện ích bắt buộc (cần bash và base64). Chi tiết: ${missingDetail}`
+        );
+      }
+      const useSetsid = preflight.stdout.includes("setsid=1");
+      if (!useSetsid) {
+        enqueueLog("warn", "Target VPS does not have setsid; falling back to bash PID tracking.");
+      }
+
+      const safeTag = job.id.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16) || "job";
+      const scriptPath = `/tmp/nevps-ops-${safeTag}.sh`;
+      const pidFile = `/tmp/nevps-ops-${safeTag}.pid`;
+
       enqueueLog(
         "info",
-        `Executing Linux ops (${opsMode}${playbookId ? `: ${playbookId}` : ""}, timeout=${timeoutSec}s).`
+        `Executing Linux ops (${opsMode}${playbookId ? `: ${playbookId}` : ""}, timeout=${timeoutSec}s, setsid=${useSetsid ? "on" : "off"}).`
       );
       await flushLogs();
       checkCancelled();
 
       const commandB64 = Buffer.from(command, "utf8").toString("base64");
-      const execRes = await ssh.exec(`printf '%s' '${commandB64}' | base64 -d | bash`, {
-        timeoutMs: timeoutSec * 1000,
+      const wrappedCmd = buildLinuxOpsExecCommand({
+        commandB64,
+        scriptPath,
+        pidFile,
+        useSetsid,
       });
-      checkCancelled();
 
-      const stdoutTail = redact(execRes.stdout || "").slice(-12_000);
-      const stderrTail = redact(execRes.stderr || "").slice(-12_000);
+      let execRes;
+      try {
+        execRes = await ssh.exec(wrappedCmd, {
+          timeoutMs: timeoutSec * 1000,
+          signal: abortController.signal,
+          maxCaptureBytes: OPS_CAPTURE_BYTES,
+        });
+      } catch (execErr) {
+        const errName = execErr instanceof Error ? execErr.name : "";
+        const isAbort = cancelled || errName === "AbortError";
+        const isTimeout = errName === "TimeoutError" || /timed out/i.test(String(execErr));
+        if (isAbort || isTimeout) {
+          enqueueLog(
+            "warn",
+            isAbort
+              ? "Job cancelled while running; sending TERM/KILL to remote Linux process group."
+              : `Linux ops exceeded ${timeoutSec}s timeout; sending TERM/KILL to remote process group.`
+          );
+          await ssh
+            .exec(buildLinuxOpsKillCommand({ scriptPath, pidFile }), { timeoutMs: 10_000 })
+            .catch(() => {});
+          if (isAbort) {
+            throw new CancelledError();
+          }
+          throw new DeployError(
+            `Lệnh Linux vượt quá thời gian chờ ${timeoutSec}s và đã gửi tín hiệu dừng tiến trình từ xa.`
+          );
+        }
+        throw execErr;
+      }
+
+      if (cancelled) {
+        await ssh
+          .exec(buildLinuxOpsKillCommand({ scriptPath, pidFile }), { timeoutMs: 10_000 })
+          .catch(() => {});
+        throw new CancelledError();
+      }
+
+      const redactedStdout = redact(execRes.stdout || "");
+      const redactedStderr = redact(execRes.stderr || "");
+      const stdoutTruncated =
+        Boolean(execRes.stdoutTruncated) || redactedStdout.length > MAX_OPS_RESULT_CHARS;
+      const stderrTruncated =
+        Boolean(execRes.stderrTruncated) || redactedStderr.length > MAX_OPS_RESULT_CHARS;
+      const stdoutTail = redactedStdout.slice(-MAX_OPS_RESULT_CHARS);
+      const stderrTail = redactedStderr.slice(-MAX_OPS_RESULT_CHARS);
+
       const outLines = stdoutTail
         .split(/\r?\n/)
         .filter((line) => line.trim().length > 0)
@@ -151,7 +289,7 @@ export async function runClaimedJob(options: RunJobOptions): Promise<{
       const lastError =
         execRes.code === 0
           ? null
-          : redact(stderrTail || stdoutTail || `Command exited with code ${execRes.code}`).slice(0, 1500);
+          : redact(stderrTail || stdoutTail || `Command exited with code ${execRes.code}`, 1500);
       await client.completeJob(job.id, {
         status,
         lastError,
@@ -161,6 +299,8 @@ export async function runClaimedJob(options: RunJobOptions): Promise<{
           exit_code: execRes.code,
           stdout: stdoutTail,
           stderr: stderrTail,
+          stdout_truncated: stdoutTruncated,
+          stderr_truncated: stderrTruncated,
         },
       });
       return { status };
@@ -226,7 +366,7 @@ export async function runClaimedJob(options: RunJobOptions): Promise<{
       return { status: "cancelled" };
     }
 
-    const message = redact(err instanceof Error ? err.message : String(err));
+    const message = redact(err instanceof Error ? err.message : String(err), 1800);
     const details = err instanceof DeployError ? err.details : {};
     enqueueLog("error", message);
     await flushLogs();
