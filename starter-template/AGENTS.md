@@ -9,7 +9,7 @@ Bạn đang làm việc trong **NeVPS AI Workspace** để quản lý và triể
 - `deploy-history.md`: Nhật ký các đợt triển khai (`jobId`, VPS, file, trạng thái) để dễ kiểm tra log và rollback theo cụm.
 - `.agents/skills/`:
   - `nevps-setup-mcp`: Cài/sửa/kiểm tra kết nối MCP khi tool chưa xuất hiện.
-  - `nevps-vps-doctor`: Bác sĩ & kỹ sư VPS A–Z cho người low-tech (khám bệnh `diagnose_vps`, 23 playbook 1-click, chạy lệnh tùy ý `plan_exec`, bật/tắt/reboot `vps_power_action`).
+  - `nevps-vps-doctor`: Bác sĩ & kỹ sư VPS A–Z cho người low-tech (khám bệnh `diagnose_vps`, 27 playbook 1-click gồm PM2/Docker Compose/Minecraft/Autostart, chạy lệnh tùy ý `plan_exec`, bật/tắt/reboot `vps_power_action`).
   - `nevps-fleet-deploy`: Quy trình chuẩn triển khai 1 VPS và hàng loạt nhiều VPS (Canary → Batch → Rollback).
 
 ## Quy tắc an toàn bắt buộc
@@ -25,6 +25,7 @@ Bạn đang làm việc trong **NeVPS AI Workspace** để quản lý và triể
 2. **Upload 1 lần — dùng chung cho N VPS:**
    - File **≤ 20 MB**: Gọi `upload_artifact` và **BỎ TRỐNG `vpsOrderId`** để nhận 1 `artifactId` dùng chung cho toàn bộ cụm VPS.
    - File **20–80 MB**: Chạy `./scripts/upload-large.ps1 -FilePath "artifacts/<ten-file>"` (Windows) hoặc `./scripts/upload-large.sh "artifacts/<ten-file>"` (Linux/macOS) — script tự đọc token từ `.env.local` và in ra `artifact.id`.
+   - File **> 80 MB**: Không đẩy qua R2 artifact; dùng `plan_exec` tải trực tiếp từ link ngoài (GitHub Release / S3 / Google Drive) ngay trên VPS. (File ≤ 80 MB cho 1 VPS tự xóa khỏi R2 ngay sau khi triển khai xong; file dùng chung nhiều VPS tự xóa sau 20 phút.)
 3. **Khóa idempotency riêng từng máy:** Mỗi VPS **BẮT BUỘC** có `idempotencyKey` riêng (`^[A-Za-z0-9._-]{8,64}$`), ví dụ `rel-20261230-vps-36083`.
 4. **Chiến lược Canary → Batch (khi deploy ≥ 2 VPS):** Chạy thử **1 VPS đầu tiên**, đợi `succeeded`, rồi mới lập kế hoạch và xác nhận chạy hàng loạt phần còn lại.
 5. **Ghi vết & Rollback:** Cập nhật `deploy-history.md` sau mỗi đợt deploy/rollback để có thể rollback theo đúng `jobId`.

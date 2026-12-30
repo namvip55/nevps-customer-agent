@@ -7,7 +7,9 @@ const envSchema = z.object({
     .string()
     .regex(/^[A-Za-z0-9._-]{3,80}$/, "RUNNER_ID must match /^[A-Za-z0-9._-]{3,80}$/")
     .default("nevps-runner-1"),
-  POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(15000),
+  POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(5000),
+  ACTIVE_POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(15000).default(2000),
+  ACTIVE_BURST_MS: z.coerce.number().int().min(10000).max(600000).default(120000),
   LEASE_SECONDS: z.coerce.number().int().min(30).max(600).default(180),
   HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(5000).max(120000).default(30000),
   CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
@@ -24,6 +26,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     CUSTOMER_AGENT_RUNNER_SECRET: env.CUSTOMER_AGENT_RUNNER_SECRET?.trim() || "",
     RUNNER_ID: env.RUNNER_ID?.trim() || `nevps-runner-${process.pid}`,
     POLL_INTERVAL_MS: env.POLL_INTERVAL_MS,
+    ACTIVE_POLL_INTERVAL_MS: env.ACTIVE_POLL_INTERVAL_MS,
+    ACTIVE_BURST_MS: env.ACTIVE_BURST_MS,
     LEASE_SECONDS: env.LEASE_SECONDS,
     HEARTBEAT_INTERVAL_MS: env.HEARTBEAT_INTERVAL_MS,
     CONCURRENCY: env.CONCURRENCY,

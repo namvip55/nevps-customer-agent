@@ -4,7 +4,7 @@ import fs from "node:fs";
 
 const read = file => fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 
-test("MCP defines 14 tools with proper annotations (v0.4.1) and 20MB inline / 32MB request limits", () => {
+test("MCP defines 14 tools with proper annotations (v0.4.2) and 20MB inline / 32MB request limits", () => {
   const worker = read("src/worker.ts");
   for (const tool of ["list_vps", "list_templates", "list_playbooks", "diagnose_vps", "plan_playbook", "plan_exec", "vps_power_action", "upload_artifact", "plan_deploy", "confirm_deploy", "deployment_status", "deployment_logs", "cancel_job", "rollback_deploy"]) {
     assert.match(worker, new RegExp(`registerTool\\(\\"${tool}\\"`));
@@ -64,8 +64,10 @@ test("safeJson preserves confirmation_token for chat mode while redacting all se
 
 test("worker documents multi-VPS guidance and starter-template contains no real tokens", () => {
   const worker = read("src/worker.ts");
-  assert.match(worker, /version: "0\.4\.1"/);
+  assert.match(worker, /version: "0\.4\.2"/);
   assert.match(worker, /Create a confirmation-gated plan for a VPS power action/);
+  assert.match(worker, /auto-purged from R2 immediately/);
+  assert.match(worker, /Batch multi-step non-interactive debug\/setup commands/);
   assert.match(worker, /Omit vpsOrderId when reusing one artifact across multiple VPS/);
   assert.match(worker, /unique idempotencyKey per target VPS/);
 

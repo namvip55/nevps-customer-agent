@@ -1,6 +1,7 @@
 import { loadConfig } from "./config.js";
 import { HttpControlPlaneClient } from "./control-plane-client.js";
 import { runClaimedJob } from "./executor.js";
+import { computeNextPollDelayMs } from "./polling.js";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -19,6 +20,11 @@ async function main() {
   let stopping = false;
   const activeJobs = new Set<Promise<void>>();
   let errorStreak = 0;
+  let activeUntilMs = 0;
+
+  const bumpActiveBurst = () => {
+    activeUntilMs = Math.max(activeUntilMs, Date.now() + config.ACTIVE_BURST_MS);
+  };
 
   const stop = (signal: string) => {
     if (stopping) return;
@@ -30,7 +36,7 @@ async function main() {
   process.on("SIGTERM", () => stop("SIGTERM"));
 
   console.log(
-    `[runner] Started runnerId=${config.RUNNER_ID} target=${config.NEVPS_API_BASE_URL} concurrency=${config.CONCURRENCY} once=${once}`
+    `[runner] Started runnerId=${config.RUNNER_ID} target=${config.NEVPS_API_BASE_URL} concurrency=${config.CONCURRENCY} poll=${config.ACTIVE_POLL_INTERVAL_MS}ms/${config.POLL_INTERVAL_MS}ms once=${once}`
   );
 
   while (!stopping) {
@@ -55,10 +61,17 @@ async function main() {
 
     if (!claimed) {
       if (once) break;
-      await sleep(config.POLL_INTERVAL_MS);
+      const delayMs = computeNextPollDelayMs({
+        nowMs: Date.now(),
+        activeUntilMs,
+        activePollMs: config.ACTIVE_POLL_INTERVAL_MS,
+        idlePollMs: config.POLL_INTERVAL_MS,
+      });
+      await sleep(delayMs);
       continue;
     }
 
+    bumpActiveBurst();
     const jobPromise = runClaimedJob({
       job: claimed,
       client,
@@ -76,6 +89,7 @@ async function main() {
         console.error(`[runner] Unexpected error for job=${claimed.id}: ${msg}`);
       })
       .finally(() => {
+        bumpActiveBurst();
         activeJobs.delete(jobPromise);
       });
 

@@ -18,6 +18,7 @@ import {
   verifyHostKeyFingerprint,
 } from "../src/ssh-transport.ts";
 import { runClaimedJob } from "../src/executor.ts";
+import { computeNextPollDelayMs } from "../src/polling.ts";
 
 function makeBaseJob(overrides = {}) {
   return {
@@ -612,4 +613,19 @@ test("executor fails cleanly on missing bash/base64 preflight and kills remote p
   assert.equal(timeoutRes.status, "failed");
   assert.match(String(timeoutCompleted?.lastError || ""), /vượt quá thời gian chờ 10s/);
   assert.ok(sshTimeout.calls.exec.some((c) => c.includes('kill -TERM -"$PID"') && c.includes('kill -KILL -"$PID"')));
+});
+
+test("adaptive polling uses fast burst delay while active and relaxes to idle delay after burst window", () => {
+  assert.equal(
+    computeNextPollDelayMs({ nowMs: 10_000, activeUntilMs: 130_000, activePollMs: 2000, idlePollMs: 5000 }),
+    2000
+  );
+  assert.equal(
+    computeNextPollDelayMs({ nowMs: 130_000, activeUntilMs: 130_000, activePollMs: 2000, idlePollMs: 5000 }),
+    5000
+  );
+  assert.equal(
+    computeNextPollDelayMs({ nowMs: 200_000, activeUntilMs: 130_000, activePollMs: 2000, idlePollMs: 15000 }),
+    15000
+  );
 });
