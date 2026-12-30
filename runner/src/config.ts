@@ -7,7 +7,7 @@ const envSchema = z.object({
     .string()
     .regex(/^[A-Za-z0-9._-]{3,80}$/, "RUNNER_ID must match /^[A-Za-z0-9._-]{3,80}$/")
     .default("nevps-runner-1"),
-  POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(3000),
+  POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(15000),
   LEASE_SECONDS: z.coerce.number().int().min(30).max(600).default(180),
   HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(5000).max(120000).default(30000),
   CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
