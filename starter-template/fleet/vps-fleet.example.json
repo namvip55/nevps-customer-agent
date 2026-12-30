@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "mcp_url": "https://nevps-customer-agent-mcp.ripples-in-stream.workers.dev/mcp",
+  "approval_mode": "chat",
+  "guide": "Sao chép file này thành fleet/vps-fleet.json, điền id/hostname từ tool list_vps và đổi 'group' (vd: game, tool, prod). Tuyệt đối KHÔNG ghi mật khẩu VPS.",
+  "groups": {
+    "all": "Tất cả VPS trong danh sách",
+    "windows": "Các VPS có os_family = windows",
+    "linux": "Các VPS có os_family = linux",
+    "game": "Ví dụ cụm VPS treo game",
+    "tool": "Ví dụ cụm VPS chạy tool/bot"
+  },
+  "vps": [
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "service_id": null,
+      "hostname": "example-vps-win-01",
+      "plan_name": "VPS Windows",
+      "os_name": "Windows Server 2019",
+      "os_family": "windows",
+      "group": "game",
+      "role": "canary",
+      "notes": "Máy thử nghiệm trước khi cài hàng loạt"
+    }
+  ]
+}

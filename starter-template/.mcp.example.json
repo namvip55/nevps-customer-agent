@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "nevps-customer": {
+      "type": "http",
+      "url": "https://nevps-customer-agent-mcp.ripples-in-stream.workers.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer <DAN_MA_KET_NOI_VAO_DAY>"
+      }
+    }
+  }
+}

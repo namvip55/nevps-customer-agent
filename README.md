@@ -28,6 +28,10 @@ The runner polls queued Linux jobs, streams artifacts from R2, validates ZIP saf
 
 For **Windows NAT VPS (Windows Server 2012–2022)**, use approved templates `game-zip-windows` and `tool-exe-windows`. Customers install the lightweight outbound Windows Agent (`C:\NeVPS-Agent\agent.ps1`) with a 1-line PowerShell command copied from `https://nevps.cloud/customer-agent`.
 
+## Multi-VPS Starter Template
+
+Developers can clone [`starter-template/`](starter-template/README.md) as a clean workspace for Antigravity, Claude Code, or Codex (includes `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, `.agents/skills/`, `fleet/vps-fleet.example.json`, and large-file upload scripts without any real token). Customers on the web can also download a personalized `nevps-workspace.zip` directly from `https://nevps.cloud/customer-agent`.
+
 ## Client examples
 
 ```json

@@ -57,3 +57,34 @@ test("safeJson preserves confirmation_token for chat mode while redacting all se
   assert.equal(parsed.private_key, "[redacted]");
   assert.equal(parsed.api_key, "[redacted]");
 });
+
+test("worker documents multi-VPS guidance and starter-template contains no real tokens", () => {
+  const worker = read("src/worker.ts");
+  assert.match(worker, /version: "0\.3\.1"/);
+  assert.match(worker, /Omit vpsOrderId when reusing one artifact across multiple VPS/);
+  assert.match(worker, /unique idempotencyKey per target VPS/);
+
+  const requiredFiles = [
+    "starter-template/README.md",
+    "starter-template/AGENTS.md",
+    "starter-template/GEMINI.md",
+    "starter-template/CLAUDE.md",
+    "starter-template/.gitignore",
+    "starter-template/.mcp.example.json",
+    "starter-template/.codex/config.example.toml",
+    "starter-template/.env.example",
+    "starter-template/.agents/skills/nevps-setup-mcp/SKILL.md",
+    "starter-template/.agents/skills/nevps-fleet-deploy/SKILL.md",
+    "starter-template/fleet/vps-fleet.example.json",
+    "starter-template/artifacts/README.txt",
+    "starter-template/scripts/upload-large.ps1",
+    "starter-template/scripts/upload-large.sh",
+    "starter-template/deploy-history.md",
+  ];
+  for (const rel of requiredFiles) {
+    const content = read(rel);
+    assert.ok(content.length > 0, `${rel} must be non-empty`);
+    assert.doesNotMatch(content, /nevps_ct_[A-Za-z0-9_-]{8,}/, `${rel} must never contain a real token`);
+    assert.doesNotMatch(content, /"password"\s*:/i, `${rel} must never contain VPS passwords`);
+  }
+});

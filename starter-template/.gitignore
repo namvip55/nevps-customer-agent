@@ -1,0 +1,16 @@
+# Bảo mật — không commit token/cấu hình riêng tư
+.mcp.json
+.codex/config.toml
+.env
+.env.local
+.env.*.local
+fleet/vps-fleet.json
+
+# File cài đặt tạm thời
+artifacts/*
+!artifacts/README.txt
+
+# Nhật ký & file hệ thống
+*.log
+.DS_Store
+Thumbs.db
