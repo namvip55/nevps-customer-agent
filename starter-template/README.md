@@ -1,11 +1,12 @@
 # NeVPS AI Workspace (Starter Template)
 
-Thư mục mẫu sạch để lập trình viên và khách hàng mở trực tiếp bằng **Antigravity**, **Claude Code** hoặc **Codex** khi quản lý 1 hoặc nhiều VPS NeVPS qua MCP Server `nevps-customer`.
+Thư mục mẫu sạch để lập trình viên và khách hàng mở trực tiếp bằng **OpenCode (miễn phí, khuyên dùng)**, **Antigravity**, **Claude Code** hoặc **Codex** khi quản lý 1 hoặc nhiều VPS NeVPS qua MCP Server `nevps-customer`.
 
 > Khách hàng trên web có thể tải bản `.zip` đã điền sẵn danh sách VPS tại `https://nevps.cloud/customer-agent`.
 
 ## Bắt đầu nhanh (3 bước)
 1. Sao chép các file mẫu thành cấu hình riêng (đã được chặn sẵn trong `.gitignore`):
+   - `opencode.example.json` → `opencode.json` (OpenCode — khuyên dùng, miễn phí)
    - `.mcp.example.json` → `.mcp.json` (Claude Code)
    - `.codex/config.example.toml` → `.codex/config.toml` (Codex)
    - `.env.example` → `.env.local` (script upload file lớn 20–80MB)
